@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import { connectDB } from "./db.js";
+import Run from "./models/Run.js";
 import webhook from "./webhook.js";
 
 if (!process.env.GITHUB_WEBHOOK_SECRET?.trim()) {
@@ -18,6 +19,7 @@ app.get("/health", (req, res) => {
 });
 
 await connectDB();
+await Run.init();
 
 app.listen(port, (error) => {
   if (error) {
