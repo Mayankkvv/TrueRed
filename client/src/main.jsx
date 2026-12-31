@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BookMarked, Check, Clock3, GitBranch, GitCommitHorizontal, Layers,
   LoaderCircle, Search, TriangleAlert, X } from "lucide-react";
 import "./style.css";
+import "./details.css";
 
 const states = {
   queued: ["Queued", Clock3],
@@ -22,28 +23,39 @@ function duration({ startedAt, finishedAt }) {
   return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
 }
 
-function useRuns() {
-  const [runs, setRuns] = useState(null);
-  const [error, setError] = useState(false);
+function active(run) {
+  return run?.status === "queued" || run?.status === "running";
+}
+
+function useRuns(id) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
   useEffect(() => {
-    let timer, request;
+    let timer, request, poll = !id;
+    const url = id ? "/api/runs/" + encodeURIComponent(id) : "/api/runs";
     async function load() {
       if (request) return;
       const controller = new AbortController();
       request = controller;
       try {
-        const response = await fetch("/api/runs", { signal: controller.signal });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (!Array.isArray(data)) throw new Error();
-        if (!controller.signal.aborted) {
-          setRuns(data);
-          setError(false);
+        const response = await fetch(url, { signal: controller.signal });
+        if (id && [400, 404].includes(response.status)) {
+          if (controller.signal.aborted) return;
+          poll = false;
+          setError("Run not found");
+          return;
         }
+        if (!response.ok) throw new Error();
+        const next = await response.json();
+        if (controller.signal.aborted) return;
+        poll = !id || active(next);
+        setData(next);
+        setError("");
       } catch {
-        if (!controller.signal.aborted) setError(true);
+        if (!controller.signal.aborted) setError(id ? "Couldn’t load run" : "Couldn’t refresh runs. Retrying every 5 seconds.");
       } finally {
         if (request === controller) request = null;
+        if (!controller.signal.aborted && !poll) clearInterval(timer);
       }
     }
     function stop() {
@@ -51,7 +63,8 @@ function useRuns() {
       request?.abort();
       request = null;
     }
-    function start() {
+    function start(event) {
+      if (event && !event.persisted) return;
       clearInterval(timer);
       load();
       timer = setInterval(load, 5000);
@@ -64,17 +77,24 @@ function useRuns() {
       window.removeEventListener("pagehide", stop);
       window.removeEventListener("pageshow", start);
     };
-  }, []);
-  return { runs, error };
+  }, [id]);
+  return { data, error };
+}
+
+function Badge({ run }) {
+  const [label, Icon] = states[run.status] || states.error;
+  return <span className={"badge " + run.status}><Icon />{label}</span>;
 }
 
 function Row({ run }) {
-  const [label, Icon] = states[run.status] || states.error;
-  return <tr>
-    <td><strong><BookMarked />{run.repository}</strong></td>
+  const href = "#/runs/" + run._id;
+  return <tr onClick={event => {
+    if (!event.target.closest("a")) location.hash = href;
+  }}>
+    <td><a href={href}><strong><BookMarked />{run.repository}</strong></a></td>
     <td><span><GitBranch />{run.branch}</span></td>
     <td><code><GitCommitHorizontal />{run.commitId.slice(0, 7)}</code></td>
-    <td><span className={"badge " + run.status}><Icon />{label}</span></td>
+    <td><Badge run={run} /></td>
     <td><time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString(undefined, {
       month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
     })}</time></td>
@@ -82,8 +102,39 @@ function Row({ run }) {
   </tr>;
 }
 
-function App() {
-  const { runs, error } = useRuns();
+function Details({ id }) {
+  const { data: run, error } = useRuns(id);
+  return <>
+    <header><nav>
+      <b><Layers />TrueRed</b>
+      {!error && active(run) && <span>Auto-refresh · 5s</span>}
+    </nav></header>
+    <main className="details">
+      <a href="#/">← Runs</a>
+      {error ? <p role="alert">{error}</p> : !run ? <p role="status">Loading run…</p> : <>
+        <section><h1>{run.repository}</h1><Badge run={run} /></section>
+        <div className="summary">
+          <span><GitBranch />{run.branch}</span>
+          <span><Clock3 />Total duration {duration(run)}</span>
+          <code><GitCommitHorizontal />{run.commitId}</code>
+        </div>
+        <h2>Steps</h2>
+        {!run.steps?.length && <p role="status">No steps yet</p>}
+        {run.steps?.map((step, index) => <article key={index}>
+          <div className="step">
+            <h3>{step.name}</h3>
+            <span>Exit code {step.exitCode ?? "—"}</span>
+            <span><Clock3 />{step.durationMs} ms</span>
+          </div>
+          <pre tabIndex={0}>{step.output}</pre>
+        </article>)}
+      </>}
+    </main>
+  </>;
+}
+
+function List() {
+  const { data: runs, error } = useRuns();
   const [query, setQuery] = useState("");
   const rows = runs?.filter(run =>
     [run.repository, run.branch, run.commitId, run.status].some(value =>
@@ -101,7 +152,7 @@ function App() {
         <label><Search /><input type="search" aria-label="Search runs" placeholder="Search runs"
           value={query} onChange={event => setQuery(event.target.value)} /></label>
       </section>
-      {error && <p role="alert">Couldn’t refresh runs. Retrying every 5 seconds.</p>}
+      {error && <p role="alert">{error}</p>}
       <div className="table">
         <table aria-label="Recent runs">
           <thead><tr>{["Repository", "Branch", "Commit", "Status", "Created", "Duration"]
@@ -113,6 +164,17 @@ function App() {
       </div>
     </main>
   </>;
+}
+
+function App() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const update = () => setHash(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  const id = hash.match(/^#\/runs\/([^/]+)$/)?.[1];
+  return id ? <Details key={id} id={id} /> : <List />;
 }
 
 createRoot(document.getElementById("root")).render(<App />);

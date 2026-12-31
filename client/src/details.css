@@ -1,0 +1,22 @@
+tbody tr { cursor: pointer; }
+a { color: #495569; text-decoration: none; }
+a:hover, a:focus-visible { text-decoration: underline; }
+.details { max-width: 960px; padding: 28px 0; }
+.details section { margin: 16px 0; gap: 12px; flex-wrap: wrap; }
+.details h1 { font-size: clamp(21px, 4vw, 30px); overflow-wrap: anywhere; }
+.summary, .step { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; color: #526076; }
+.summary code { width: 100%; justify-content: start; overflow-wrap: anywhere; }
+.details h2 { font-size: 20px; margin: 32px 0 12px; }
+article { border: 1px solid #dfe3e9; border-radius: 12px; background: white; margin-bottom: 16px; }
+.step { padding: 14px 18px; font-size: 13px; }
+.step h3 { font-size: 15px; color: #202531; margin: 0 auto 0 0; }
+pre {
+  overflow: auto;
+  max-height: 320px;
+  margin: 0;
+  padding: 16px 18px;
+  border-radius: 0 0 11px 11px;
+  background: #18202e;
+  color: #eef2f8;
+  font: 13px/1.6 Consolas, monospace;
+}
