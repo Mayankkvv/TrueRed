@@ -204,6 +204,47 @@ function Details({ id }) {
   </>;
 }
 
+function Flaky() {
+  const [tests, setTests] = useState(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch("/api/flaky-tests", { signal: controller.signal });
+        if (!response.ok) throw new Error();
+        setTests(await response.json());
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      }
+    }
+    load();
+    return () => controller.abort();
+  }, []);
+  return <>
+    <header><nav><b><Layers />TrueRed</b><a href="#/">← Runs</a></nav></header>
+    <main>
+      <section><h1>Flaky tests</h1></section>
+      {error ? <p role="alert">Couldn’t load flaky tests.</p>
+        : !tests ? <p role="status">Loading flaky tests…</p>
+        : !tests.length ? <p role="status">No flaky tests yet</p>
+        : tests.map(test => <article className="step" style={{ overflowWrap: "anywhere" }}
+            key={JSON.stringify([test.repository, test.file, test.name])}>
+          <div style={{ marginRight: "auto" }}>
+            <h3>{test.name}</h3>
+            {test.repository} · {test.file}
+          </div>
+          <span className="badge passed_with_flaky">
+            flaky in {test.flakyRuns} of {test.totalRuns} runs
+          </span>
+          <a href={"#/runs/" + test.lastFlakyRunId} style={{ textDecoration: "underline" }}>
+            Last flaky run · <time dateTime={test.lastFlakyAt}>{new Date(test.lastFlakyAt).toLocaleString()}</time>
+          </a>
+        </article>)}
+    </main>
+  </>;
+}
+
 function List() {
   const { data: runs, error } = useRuns();
   const [query, setQuery] = useState("");
@@ -213,6 +254,7 @@ function List() {
   return <>
     <header><nav>
       <b><Layers />TrueRed</b>
+      <a href="#/flaky">Flaky tests</a>
       <span className={error ? "offline" : "live"}>
         {error ? "Reconnecting" : "Auto-refresh · 5s"}
       </span>
@@ -244,6 +286,7 @@ function App() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
+  if (hash === "#/flaky") return <Flaky />;
   const id = hash.match(/^#\/runs\/([^/]+)$/)?.[1];
   return id ? <Details key={id} id={id} /> : <List />;
 }
