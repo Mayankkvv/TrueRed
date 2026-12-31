@@ -1,0 +1,84 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+
+const limit = 300_000;
+const cap = 16 * 1024;
+
+function docker(name, args, timeout) {
+  return new Promise(resolve => {
+    const start = performance.now();
+    const child = spawn("docker", args, { windowsHide: true });
+    let output = Buffer.alloc(0);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeout);
+
+    function capture(chunk) {
+      if (output.length < cap) {
+        output = Buffer.concat([output, chunk.subarray(0, cap - output.length)]);
+      }
+    }
+    child.stdout.on("data", capture);
+    child.stderr.on("data", capture);
+    child.on("error", error => capture(Buffer.from(error.message)));
+    child.on("close", exitCode => {
+      clearTimeout(timer);
+      const durationMs = Math.round(performance.now() - start);
+      resolve({ name, exitCode, durationMs, output: output.toString(), timedOut });
+    });
+  });
+}
+
+export async function runTests({ repository, commitId, timeoutMs = limit }) {
+  if (typeof repository !== "string" || !/^Mayankkvv\/[\w-][\w.-]*$/.test(repository) ||
+      typeof commitId !== "string" || !/^[a-f0-9]{40}$/i.test(commitId) ||
+      !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > limit) {
+    return { status: "error", steps: [] };
+  }
+
+  const id = `truered-test-${randomUUID()}`;
+  const deadline = performance.now() + timeoutMs;
+  const steps = [];
+  const result = { status: "passed", steps };
+  const commands = [
+    ["start", "run", "-d", "--name", id, "--rm", "--user", "node",
+      "--memory", "1g", "--memory-swap", "1g", "--cpus", "1", "--pids-limit", "128",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "-w", "/home/node", "node:24", "sleep", "300"],
+    ["fetch", "exec", id, "sh", "-ec",
+      'git init -q repo && cd repo && git fetch --depth=1 --no-tags "$1" "$2" && git checkout -q --detach FETCH_HEAD',
+      "fetch", `https://github.com/${repository}.git`, commitId],
+    ...["ci", "test"].map(cmd => [`npm ${cmd}`, "exec", "-w", "/home/node/repo", id,
+      "sh", "-c", 'echo npm-start; exec npm "$1"', "npm", cmd]),
+  ];
+
+  try {
+    for (const [name, ...args] of commands) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        result.status = "timed_out";
+        break;
+      }
+      const step = await docker(name, args, remaining);
+      steps.push(step);
+      if (step.timedOut || performance.now() >= deadline) {
+        result.status = "timed_out";
+        break;
+      }
+      if (step.exitCode !== 0) {
+        const npmStarted = name.startsWith("npm ") && step.output.includes("npm-start");
+        result.status = npmStarted ? "failed" : "error";
+        break;
+      }
+    }
+  } finally {
+    const cleanup = await docker("cleanup", ["rm", "-f", id], 10_000);
+    steps.push(cleanup);
+    if (cleanup.exitCode !== 0 && !cleanup.output.includes("No such container")) {
+      result.status = "error";
+    }
+  }
+  return result;
+}
