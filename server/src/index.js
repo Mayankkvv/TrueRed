@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import api from "./api.js";
 import { connectDB } from "./db.js";
 import Run from "./models/Run.js";
 import { connectQueue } from "./queue.js";
@@ -13,6 +14,7 @@ if (!process.env.GITHUB_WEBHOOK_SECRET?.trim()) {
 const app = express();
 const port = process.env.PORT || 4000;
 
+app.use("/api", api);
 app.use("/webhooks/github", webhook);
 
 app.get("/health", (req, res) => {
@@ -23,7 +25,7 @@ await connectDB();
 await Run.init();
 await connectQueue();
 
-app.listen(port, (error) => {
+app.listen(port, "127.0.0.1", (error) => {
   if (error) {
     console.error(error.message);
     process.exit(1);
