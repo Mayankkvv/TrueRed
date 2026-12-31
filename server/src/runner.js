@@ -38,35 +38,37 @@ export function parseReport(report) {
   return tests;
 }
 
-function recordAttempt(result, report, exitCode, round, loadErrors) {
-  const rows = [...report.values()];
+export function recordAttempt(result, report, exitCode, round, loadErrors) {
+  const keyOf = test => JSON.stringify([test.file, test.name]);
+  const known = new Set(result.tests.map(keyOf));
+  const files = new Set(result.tests.filter(test => !test.flaky && test.attempts.includes("failed") &&
+    !loadErrors.has(keyOf(test))).map(test => test.file));
+
   for (const [key, row] of report) {
-    if (!round || (row.loadError && !loadErrors.has(key))) {
-      result.tests.push({ file: row.file, name: row.name, attempts: [row.outcome], flaky: false });
-    }
     if (row.loadError) loadErrors.add(key);
-  }
-  const failed = result.tests.filter(test => test.attempts[0] === "failed" &&
-    !loadErrors.has(JSON.stringify([test.file, test.name])));
-  if (round) {
-    for (const test of failed) {
-      const row = report.get(JSON.stringify([test.file, test.name]));
-      test.attempts.push(row?.outcome ?? "missing");
-      test.flaky ||= row?.outcome === "passed";
+    if (!known.has(key)) {
+      const attempts = Array(round).fill("missing");
+      result.tests.push({ file: row.file, name: row.name, attempts, flaky: false });
     }
+    files.add(row.file);
   }
-  const failures = rows.filter(row => row.outcome === "failed");
-  if ((exitCode !== 0 && !failures.length) || failures.some(row => !row.loadError &&
-      !failed.some(test => test.file === row.file && test.name === row.name))) {
+
+  const retry = new Set();
+  for (const test of result.tests) {
+    const key = keyOf(test);
+    if (files.has(test.file)) test.attempts.push(report.get(key)?.outcome ?? "missing");
+    if (loadErrors.has(key) || !test.attempts.includes("failed")) continue;
+    test.flaky = test.attempts.includes("passed");
+    if (!test.flaky) retry.add(test.file);
+  }
+
+  if (exitCode !== 0 && ![...report.values()].some(row => row.outcome === "failed")) {
     result.status = "failed";
     return [];
   }
-  if (failed.some(test => !test.flaky)) {
-    result.status = "failed";
-    return [...new Set(failed.map(test => test.file))];
-  }
-  result.status = loadErrors.size ? "failed" : failed.length ? "passed_with_flaky" : "passed";
-  return [];
+  if (loadErrors.size || retry.size) result.status = "failed";
+  else result.status = result.tests.some(test => test.flaky) ? "passed_with_flaky" : "passed";
+  return [...retry];
 }
 
 function docker(name, args, timeout, onOutput) {

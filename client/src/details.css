@@ -7,6 +7,14 @@ a:hover, a:focus-visible { text-decoration: underline; }
 .summary, .step { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; color: #526076; }
 .summary code { width: 100%; justify-content: start; overflow-wrap: anywhere; }
 .details h2 { font-size: 20px; margin: 32px 0 12px; }
+.details table { display: table; }
+.details thead { position: static; clip-path: none; width: auto; }
+.details tbody { display: table-row-group; }
+.details tbody tr { display: table-row; cursor: default; }
+.details th, .details td { padding: 12px; text-align: left; font-size: 13px; }
+.details td { border-top: 1px solid #e9ebef; }
+.details td:nth-child(-n+2) { min-width: 120px; white-space: normal; overflow-wrap: anywhere; }
+.details td:last-child::before { content: none; }
 article { border: 1px solid #dfe3e9; border-radius: 12px; background: white; margin-bottom: 16px; }
 .step { padding: 14px 18px; font-size: 13px; }
 .step h3 { font-size: 15px; color: #202531; margin: 0 auto 0 0; }

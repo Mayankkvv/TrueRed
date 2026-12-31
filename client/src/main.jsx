@@ -143,6 +143,31 @@ function Log({ output }) {
   }}>{output}</pre>;
 }
 
+function Tests({ results = [] }) {
+  const labels = ["Failed", "Flaky", "Passed"];
+  const colors = ["failed", "passed_with_flaky", "passed"];
+  const rank = test => test.flaky ? 1 : test.attempts.includes("failed") ? 0 : 2;
+  const rows = [...results].sort((a, b) => rank(a) - rank(b));
+  const rounds = Array.from({ length: Math.max(0, ...rows.map(t => t.attempts.length)) }, (_, i) => i);
+  return <>
+    <h2>Tests</h2>
+    <div className="table">
+      {!rows.length ? <p>No test results yet</p> : <table aria-label="Tests">
+        <thead><tr>
+          <th>File</th><th>Name</th>
+          {rounds.map(i => <th key={i}>Attempt {i + 1}</th>)}
+          <th>Result</th>
+        </tr></thead>
+        <tbody>{rows.map(test => <tr key={test._id}>
+          <td>{test.file}</td><td>{test.name}</td>
+          {rounds.map(i => <td key={i}>{test.attempts[i] ?? "—"}</td>)}
+          <td><span className={"badge " + colors[rank(test)]}>{labels[rank(test)]}</span></td>
+        </tr>)}</tbody>
+      </table>}
+    </div>
+  </>;
+}
+
 function Details({ id }) {
   const { data: run, error } = useRuns(id);
   return <>
@@ -161,6 +186,7 @@ function Details({ id }) {
           <span><Clock3 />Total duration {duration(run)}</span>
           <code><GitCommitHorizontal />{run.commitId}</code>
         </div>
+        <Tests results={run.testResults} />
         <h2>Steps</h2>
         {!run.steps?.length && <p role="status">No steps yet</p>}
         {run.steps?.map(step => <article key={step.name}>
