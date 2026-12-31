@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { createServer } from "node:http";
+import { attachLogs } from "./live.js";
 import express from "express";
 import api from "./api.js";
 import { connectDB } from "./db.js";
@@ -25,11 +27,13 @@ await connectDB();
 await Run.init();
 await connectQueue();
 
-app.listen(port, "127.0.0.1", (error) => {
-  if (error) {
-    console.error(error.message);
-    process.exit(1);
-  }
+const server = createServer(app);
+await attachLogs(server);
+server.on("error", error => {
+  console.error(error.message);
+  process.exit(1);
+});
 
+server.listen(port, "127.0.0.1", () => {
   console.log(`TrueRed server listening on port ${port}`);
 });

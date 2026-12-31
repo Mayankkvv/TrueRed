@@ -3,6 +3,7 @@ import { Worker } from "bullmq";
 import mongoose from "mongoose";
 import { connectDB } from "./db.js";
 import { jobOptions } from "./jobOptions.js";
+import { createPublisher } from "./live.js";
 import Run from "./models/Run.js";
 import { runTests } from "./runner.js";
 
@@ -11,7 +12,10 @@ async function processRun(job) {
   if (!job.opts.attempts) Object.assign(job.opts, jobOptions);
   const { runId } = job.data;
   const active = { _id: runId, status: { $in: ["queued", "running"] } };
-  let steps = [];
+  async function finish(status) {
+    await Run.updateOne(active, { status, finishedAt: new Date() });
+    await logs.publish({ type: "run", runId, status });
+  }
   try {
     const run = await Run.findOneAndUpdate(active, {
       $set: { status: "running", startedAt: new Date(), steps: [] },
@@ -19,16 +23,20 @@ async function processRun(job) {
     }, { returnDocument: "after" });
     if (!run) return;
 
-    const result = await runTests(run);
-    steps = result.steps;
-    if (result.status === "error") throw new Error("Runner error");
-    await Run.updateOne(active, {
-      status: result.status, steps, finishedAt: new Date(),
+    const result = await runTests(run, {
+      onOutput: (step, output) => logs.publish({ type: "output", runId, step, output }),
+      async onStep({ name, exitCode, durationMs, output }) {
+        const step = { name, exitCode, durationMs, output };
+        await Run.updateOne(active, { $push: { steps: step } });
+        void logs.publish({ type: "step", runId, step: name, exitCode, durationMs, output });
+      },
     });
+    if (result.status === "error") throw new Error("Runner error");
+    await finish(result.status);
     console.log(runId, result.status);
   } catch {
     if (job.attemptsMade + 1 >= job.opts.attempts) {
-      await Run.updateOne(active, { status: "error", steps, finishedAt: new Date() });
+      await finish("error");
     }
     throw new Error("TrueRed could not finish the Run");
   }
@@ -37,6 +45,7 @@ async function processRun(job) {
 if (!process.env.REDIS_URL) throw new Error("REDIS_URL is required");
 await connectDB();
 await Run.init();
+const logs = createPublisher();
 
 const worker = new Worker("runs", processRun, {
   connection: { url: process.env.REDIS_URL, maxRetriesPerRequest: null },
@@ -48,6 +57,7 @@ worker.on("ready", () => console.log("Worker ready"));
 
 async function shutdown() {
   await worker.close();
+  logs.close();
   await mongoose.disconnect();
   console.log("Worker stopped");
 }

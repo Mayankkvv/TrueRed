@@ -4,13 +4,14 @@ import { randomUUID } from "node:crypto";
 const limit = 300_000;
 const cap = 16 * 1024;
 
-function docker(name, args, timeout) {
+function docker(name, args, timeout, onOutput) {
   return new Promise(resolve => {
     const start = performance.now();
     const child = spawn("docker", args, { windowsHide: true });
     let output = Buffer.alloc(0);
     let npmStarted = false;
     let timedOut = false;
+    const stream = onOutput && setInterval(() => onOutput(name, output.toString()), 500);
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
@@ -26,13 +27,14 @@ function docker(name, args, timeout) {
     child.on("error", error => capture(Buffer.from(error.message)));
     child.on("close", exitCode => {
       clearTimeout(timer);
+      clearInterval(stream);
       const durationMs = Math.round(performance.now() - start);
       resolve({ name, exitCode, durationMs, output: output.toString(), timedOut, npmStarted });
     });
   });
 }
 
-export async function runTests({ repository, commitId, timeoutMs = limit }) {
+export async function runTests({ repository, commitId, timeoutMs = limit }, { onOutput, onStep } = {}) {
   if (typeof repository !== "string" || !/^Mayankkvv\/[\w-][\w.-]*$/.test(repository) ||
       typeof commitId !== "string" || !/^[a-f0-9]{40}$/i.test(commitId) ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > limit) {
@@ -62,8 +64,9 @@ export async function runTests({ repository, commitId, timeoutMs = limit }) {
         result.status = "timed_out";
         break;
       }
-      const step = await docker(name, args, remaining);
+      const step = await docker(name, args, remaining, onOutput);
       steps.push(step);
+      await onStep?.(step);
       if (step.timedOut || performance.now() >= deadline) {
         result.status = "timed_out";
         break;
@@ -74,8 +77,9 @@ export async function runTests({ repository, commitId, timeoutMs = limit }) {
       }
     }
   } finally {
-    const cleanup = await docker("cleanup", ["rm", "-f", id], 10_000);
+    const cleanup = await docker("cleanup", ["rm", "-f", id], 10_000, onOutput);
     steps.push(cleanup);
+    await onStep?.(cleanup);
     if (cleanup.exitCode !== 0 && !cleanup.output.includes("No such container")) {
       result.status = "error";
     }
