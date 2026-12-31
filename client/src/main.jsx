@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { io } from "socket.io-client";
 import { createRoot } from "react-dom/client";
 import { BookMarked, Check, Clock3, GitBranch, GitCommitHorizontal, Layers,
   LoaderCircle, Search, TriangleAlert, X } from "lucide-react";
@@ -31,10 +32,11 @@ function useRuns(id) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    let timer, request, poll = !id;
+    let timer, request, socket, poll = true;
     const url = id ? "/api/runs/" + encodeURIComponent(id) : "/api/runs";
-    async function load() {
-      if (request) return;
+    async function load(force = false) {
+      if (request && !force) return;
+      request?.abort();
       const controller = new AbortController();
       request = controller;
       try {
@@ -49,23 +51,51 @@ function useRuns(id) {
         const next = await response.json();
         if (controller.signal.aborted) return;
         poll = !id || active(next);
-        setData(next);
+        setData(previous => {
+          if (!id || !active(next) || !previous) return next;
+          const live = previous.steps?.find(step => step.live);
+          if (!live || next.steps?.some(step => step.name === live.name)) return next;
+          return { ...next, steps: [...(next.steps ?? []), live] };
+        });
         setError("");
       } catch {
-        if (!controller.signal.aborted) setError(id ? "Couldn’t load run" : "Couldn’t refresh runs. Retrying every 5 seconds.");
+        if (!controller.signal.aborted) setError(id ? "Couldn’t refresh run. Retrying…" : "Couldn’t refresh runs. Retrying every 5 seconds.");
       } finally {
         if (request === controller) request = null;
-        if (!controller.signal.aborted && !poll) clearInterval(timer);
+        if (!controller.signal.aborted && !poll) stop();
       }
+    }
+    function update(message) {
+      if (message.runId !== id.toLowerCase()) return;
+      if (message.type === "run") return load(true);
+      const live = message.type === "output";
+      if (!live && message.type !== "step") return;
+      if (!live && request) load(true);
+      setData(run => {
+        if (!active(run)) return run;
+        const steps = (run.steps ?? []).filter(step => !step.live && step.name !== message.step);
+        return { ...run, status: "running", steps: [...steps, { ...message, name: message.step, live }] };
+      });
     }
     function stop() {
       clearInterval(timer);
       request?.abort();
       request = null;
+      socket?.removeAllListeners();
+      socket?.disconnect();
     }
     function start(event) {
       if (event && !event.persisted) return;
-      clearInterval(timer);
+      poll = true;
+      if (id) {
+        socket = io({ transports: ["websocket"] });
+        socket.on("connect", () => {
+          socket.emit("subscribe", id, ({ ok }) => {
+            if (ok) load(true);
+          });
+        });
+        socket.on("update", update);
+      }
       load();
       timer = setInterval(load, 5000);
     }
@@ -102,6 +132,17 @@ function Row({ run }) {
   </tr>;
 }
 
+function Log({ output }) {
+  const box = useRef(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    if (follow.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [output]);
+  return <pre ref={box} tabIndex={0} onScroll={({ currentTarget: el }) => {
+    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+  }}>{output}</pre>;
+}
+
 function Details({ id }) {
   const { data: run, error } = useRuns(id);
   return <>
@@ -111,7 +152,9 @@ function Details({ id }) {
     </nav></header>
     <main className="details">
       <a href="#/">← Runs</a>
-      {error ? <p role="alert">{error}</p> : !run ? <p role="status">Loading run…</p> : <>
+      {error && <p role="alert">{error}</p>}
+      {!run && !error && <p role="status">Loading run…</p>}
+      {run && <>
         <section><h1>{run.repository}</h1><Badge run={run} /></section>
         <div className="summary">
           <span><GitBranch />{run.branch}</span>
@@ -120,13 +163,15 @@ function Details({ id }) {
         </div>
         <h2>Steps</h2>
         {!run.steps?.length && <p role="status">No steps yet</p>}
-        {run.steps?.map((step, index) => <article key={index}>
+        {run.steps?.map(step => <article key={step.name}>
           <div className="step">
             <h3>{step.name}</h3>
-            <span>Exit code {step.exitCode ?? "—"}</span>
-            <span><Clock3 />{step.durationMs} ms</span>
+            {step.live ? <span>Running</span> : <>
+              <span>Exit code {step.exitCode ?? "—"}</span>
+              <span><Clock3 />{step.durationMs} ms</span>
+            </>}
           </div>
-          <pre tabIndex={0}>{step.output}</pre>
+          <Log output={step.output} />
         </article>)}
       </>}
     </main>
