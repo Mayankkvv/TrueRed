@@ -1,5 +1,6 @@
 import express from "express";
 import Run from "./models/Run.js";
+import TestResult from "./models/TestResult.js";
 
 const api = express.Router();
 
@@ -20,6 +21,7 @@ api.get("/runs/:id", async (req, res) => {
 
   const run = await Run.findById(id).select("-deliveryId -__v").lean();
   if (!run) return res.status(404).json({ error: "Run not found" });
+  run.testResults = await TestResult.find({ runId: id }).select("-__v").lean();
   res.json(run);
 });
 

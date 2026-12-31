@@ -1,8 +1,35 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
+import { promisify } from "node:util";
 
 const limit = 300_000;
 const cap = 16 * 1024;
+const reportPath = "/tmp/truered-jest.json";
+const exec = promisify(execFile);
+
+async function readReport(id, timeout) {
+  const { stdout } = await exec("docker", ["exec", id, "cat", reportPath], {
+    maxBuffer: 5 * 1024 * 1024, timeout, windowsHide: true,
+  });
+  const report = JSON.parse(stdout);
+  if (!Array.isArray(report.testResults)) throw new Error("Invalid Jest report");
+  const tests = [];
+  for (const suite of report.testResults) {
+    const file = posix.relative("/home/node/repo", posix.resolve("/home/node/repo", suite.name));
+    if (!file || file.startsWith("../") || !Array.isArray(suite.assertionResults)) {
+      throw new Error("Invalid Jest suite");
+    }
+    if (suite.status === "failed" && !suite.assertionResults.length) {
+      tests.push({ file, name: "[file failed to load]", outcome: "failed" });
+    }
+    for (const test of suite.assertionResults) {
+      if (!test.fullName || !test.status) throw new Error("Invalid Jest test");
+      tests.push({ file, name: test.fullName, outcome: test.status });
+    }
+  }
+  return tests;
+}
 
 function docker(name, args, timeout, onOutput) {
   return new Promise(resolve => {
@@ -44,7 +71,7 @@ export async function runTests({ repository, commitId, timeoutMs = limit }, { on
   const id = `truered-test-${randomUUID()}`;
   const deadline = performance.now() + timeoutMs;
   const steps = [];
-  const result = { status: "passed", steps };
+  const result = { status: "passed", steps, tests: [] };
   const commands = [
     ["start", "run", "-d", "--name", id, "--rm", "--user", "node",
       "--memory", "1g", "--memory-swap", "1g", "--cpus", "1", "--pids-limit", "128",
@@ -54,7 +81,8 @@ export async function runTests({ repository, commitId, timeoutMs = limit }, { on
       'git init -q repo && cd repo && git fetch --depth=1 --no-tags "$1" "$2" && git checkout -q --detach FETCH_HEAD',
       "fetch", `https://github.com/${repository}.git`, commitId],
     ...["ci", "test"].map(cmd => [`npm ${cmd}`, "exec", "-w", "/home/node/repo", id,
-      "sh", "-c", 'echo npm-start; exec npm "$1"', "npm", cmd]),
+      "sh", "-c", 'echo npm-start; exec npm "$@"', "npm", cmd,
+      ...(cmd === "test" ? ["--", "--json", "--outputFile", reportPath] : [])]),
   ];
 
   try {
@@ -65,6 +93,16 @@ export async function runTests({ repository, commitId, timeoutMs = limit }, { on
         break;
       }
       const step = await docker(name, args, remaining, onOutput);
+      if (name === "npm test" && step.npmStarted && !step.timedOut) {
+        try {
+          result.tests = await readReport(id, Math.max(1, Math.ceil(deadline - performance.now())));
+          if (result.tests.some(test => test.outcome === "failed")) result.status = "failed";
+        } catch {
+          const warning = "\nJest report missing, unreadable, invalid, or larger than 5 MiB.\n";
+          step.output = Buffer.from(step.output + warning).subarray(-cap).toString();
+          result.status = step.exitCode === 0 ? "error" : "failed";
+        }
+      }
       steps.push(step);
       await onStep?.(step);
       if (step.timedOut || performance.now() >= deadline) {

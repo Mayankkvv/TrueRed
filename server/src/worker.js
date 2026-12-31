@@ -5,6 +5,7 @@ import { connectDB } from "./db.js";
 import { jobOptions } from "./jobOptions.js";
 import { createPublisher } from "./live.js";
 import Run from "./models/Run.js";
+import TestResult from "./models/TestResult.js";
 import { runTests } from "./runner.js";
 
 async function processRun(job) {
@@ -22,6 +23,7 @@ async function processRun(job) {
       $unset: { finishedAt: 1 },
     }, { returnDocument: "after" });
     if (!run) return;
+    await TestResult.deleteMany({ runId });
 
     const result = await runTests(run, {
       onOutput: (step, output) => logs.publish({ type: "output", runId, step, output }),
@@ -31,6 +33,15 @@ async function processRun(job) {
         void logs.publish({ type: "step", runId, step: name, exitCode, durationMs, output });
       },
     });
+    if (result.tests?.length) {
+      await TestResult.bulkWrite(result.tests.map(({ file, name, outcome }) => ({
+        updateOne: {
+          filter: { runId, file, name },
+          update: { $set: { attempts: [outcome], flaky: false } },
+          upsert: true,
+        },
+      })));
+    }
     if (result.status === "error") throw new Error("Runner error");
     await finish(result.status);
     console.log(runId, result.status);
@@ -45,6 +56,7 @@ async function processRun(job) {
 if (!process.env.REDIS_URL) throw new Error("REDIS_URL is required");
 await connectDB();
 await Run.init();
+await TestResult.init();
 const logs = createPublisher();
 
 const worker = new Worker("runs", processRun, {
