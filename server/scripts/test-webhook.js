@@ -1,8 +1,11 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createHmac, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import Run from "../src/models/Run.js";
+import { connectQueue, queue } from "../src/queue.js";
 
 const url = `http://127.0.0.1:${process.env.PORT || 4000}/webhooks/github`;
 const repository = `test/truered-${randomUUID()}`;
@@ -27,7 +30,7 @@ async function send({ id = randomUUID(), event = "push", data = body, signature 
     headers["X-GitHub-Delivery"] = id;
   }
   if (signature) headers["X-Hub-Signature-256"] = signature;
-  return fetch(url, { method: "POST", headers, body: data });
+  return fetch(url, { method: "POST", headers, body: data, signal: AbortSignal.timeout(5000) });
 }
 
 async function check(label, status, options, expected) {
@@ -37,7 +40,35 @@ async function check(label, status, options, expected) {
   if (expected) assert.deepEqual(await response.json(), expected);
 }
 
+async function testOutage() {
+  assert.equal(process.env.REDIS_URL, "redis://127.0.0.1:6379");
+  const id = randomUUID();
+  try {
+    execFileSync("docker", ["compose", "stop", "redis"]);
+    const start = Date.now();
+    await check("Redis down", 500, { id });
+    console.log("failure latency (ms)", Date.now() - start);
+    const boot = spawnSync(process.execPath, ["src/index.js"], {
+      env: { ...process.env, PORT: "0" }, timeout: 8000, encoding: "utf8",
+    });
+    console.log(boot.stderr.trim(), "exit", boot.status);
+    assert.equal(boot.status, 1);
+    assert.match(boot.stderr, /Redis startup/);
+    assert.doesNotMatch(boot.stdout, /listening/);
+  } finally {
+    execFileSync("docker", ["compose", "start", "redis"]);
+    await sleep(2000);
+  }
+  const saved = await Run.findOne({ repository, deliveryId: id });
+  assert.equal(saved.status, "queued");
+  assert(!await queue.getJob(saved.id));
+  await check("recovery", 200, { id }, { duplicate: true });
+  assert(await queue.getJob(saved.id));
+}
+
+await connectQueue();
 await mongoose.connect(process.env.MONGODB_URI);
+const outage = process.argv.includes("--outage");
 try {
   const id = randomUUID();
   await check("ping", 200, { event: "ping" });
@@ -74,10 +105,24 @@ try {
   const limit = body.padEnd(5 * 1024 * 1024);
   await check("5 MiB", 202, { data: limit });
   await check("over limit", 413, { data: limit + " " });
-  assert.equal(await Run.countDocuments({ repository }), 3);
+  if (outage) await testOutage();
+  const runs = await Run.find({ repository });
+  assert.equal(runs.length, outage ? 4 : 3);
+  const waiting = await queue.getWaiting();
+  for (const run of runs) {
+    const jobs = waiting.filter(job => job.id === run.id || job.data.runId === run.id);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].id, run.id);
+    assert.deepEqual(jobs[0].data, { runId: run.id });
+  }
+  console.log("one waiting job per run", runs.length);
 } finally {
   const filter = { repository, deliveryId: { $in: [...ids] } };
-  const result = await Run.deleteMany(filter);
-  console.log("test runs deleted", result.deletedCount);
-  await mongoose.disconnect();
+  try {
+    for (const run of await Run.find(filter)) await queue.remove(run.id);
+    const result = await Run.deleteMany(filter);
+    console.log("test runs deleted", result.deletedCount);
+  } finally {
+    await Promise.all([queue.close(), mongoose.disconnect()]);
+  }
 }

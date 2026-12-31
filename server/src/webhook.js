@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import express from "express";
 import Run from "./models/Run.js";
+import { enqueue } from "./queue.js";
 
 const webhook = express.Router();
 const rawJson = express.raw({
@@ -51,15 +52,26 @@ webhook.post("/", rawJson, async (req, res) => {
     return res.sendStatus(400);
   }
 
+  let run;
+  let duplicate = false;
   try {
-    await Run.create({ deliveryId: delivery, repository, branch, commitId: after });
-    return res.sendStatus(202);
+    run = await Run.create({ deliveryId: delivery, repository, branch, commitId: after });
   } catch (error) {
-    if (error.code === 11000 && error.keyPattern?.deliveryId) {
-      return res.json({ duplicate: true });
-    }
-    return res.sendStatus(500);
+    if (error.code !== 11000 || !error.keyPattern?.deliveryId) return res.sendStatus(500);
+    duplicate = true;
+    run = await Run.findOne({ deliveryId: delivery });
+    if (!run) return res.sendStatus(500);
   }
+
+  if (run.status === "queued") {
+    try {
+      await enqueue(run.id);
+    } catch {
+      console.error("Failed to queue Run");
+      return res.sendStatus(500);
+    }
+  }
+  return duplicate ? res.json({ duplicate: true }) : res.sendStatus(202);
 });
 
 webhook.use((error, req, res, next) => {
