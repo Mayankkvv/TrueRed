@@ -9,6 +9,7 @@ function docker(name, args, timeout) {
     const start = performance.now();
     const child = spawn("docker", args, { windowsHide: true });
     let output = Buffer.alloc(0);
+    let npmStarted = false;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -16,9 +17,9 @@ function docker(name, args, timeout) {
     }, timeout);
 
     function capture(chunk) {
-      if (output.length < cap) {
-        output = Buffer.concat([output, chunk.subarray(0, cap - output.length)]);
-      }
+      const combined = Buffer.concat([output, chunk]);
+      npmStarted ||= combined.includes("npm-start");
+      output = combined.subarray(-cap);
     }
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
@@ -26,7 +27,7 @@ function docker(name, args, timeout) {
     child.on("close", exitCode => {
       clearTimeout(timer);
       const durationMs = Math.round(performance.now() - start);
-      resolve({ name, exitCode, durationMs, output: output.toString(), timedOut });
+      resolve({ name, exitCode, durationMs, output: output.toString(), timedOut, npmStarted });
     });
   });
 }
@@ -68,8 +69,7 @@ export async function runTests({ repository, commitId, timeoutMs = limit }) {
         break;
       }
       if (step.exitCode !== 0) {
-        const npmStarted = name.startsWith("npm ") && step.output.includes("npm-start");
-        result.status = npmStarted ? "failed" : "error";
+        result.status = name.startsWith("npm ") && step.npmStarted ? "failed" : "error";
         break;
       }
     }

@@ -1,9 +1,11 @@
 import { Queue } from "bullmq";
+import { jobOptions } from "./jobOptions.js";
 
 const url = process.env.REDIS_URL;
 if (!url) throw new Error("REDIS_URL is required");
 
 export const queue = new Queue("runs", {
+  defaultJobOptions: jobOptions,
   connection: {
     url,
     enableOfflineQueue: false,
