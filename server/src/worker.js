@@ -34,10 +34,10 @@ async function processRun(job) {
       },
     });
     if (result.tests?.length) {
-      await TestResult.bulkWrite(result.tests.map(({ file, name, outcome }) => ({
+      await TestResult.bulkWrite(result.tests.map(({ file, name, attempts, flaky }) => ({
         updateOne: {
           filter: { runId, file, name },
-          update: { $set: { attempts: [outcome], flaky: false } },
+          update: { $set: { attempts, flaky } },
           upsert: true,
         },
       })));
