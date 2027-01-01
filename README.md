@@ -101,7 +101,17 @@ To stop, press Ctrl+C in each terminal. Let the worker finish its job before run
 
 ## Measured performance
 
-On one laptop with a tiny demo project, the median time from saving a Run to finishing it was **11.767 seconds** across five sequential Runs. Installing dependencies took 7.866 seconds at the median.
+On one laptop with a tiny demo project, all 15 Runs passed. With one worker and five Runs per setting, cache hits reduced median time from worker start to finish by **38.2%**. Hits were faster than caching off in four of five cycles.
+
+| Cache | Median worker time | Median npm ci |
+|---|---:|---:|
+| Off | 16.469 s | 12.912 s |
+| Miss | 22.044 s | 17.875 s |
+| Hit | 10.182 s | 5.577 s |
+
+Worker time includes cache work and excludes queue delay. Install times varied widely. See the [cache measurements and limitations](docs/benchmarks.md#dependency-caching). Caching is on by default. To turn it off, set `CACHE_ENABLED=false` in `server/.env` and restart the worker.
+
+In an earlier benchmark before caching, the median time from saving a Run to finishing it was 11.767 seconds across five sequential Runs, including queue delay. The batch results below are from that earlier benchmark.
 
 | Six simultaneous submissions | Batch time | Median queue delay | Sampled peak runner memory |
 |---|---:|---:|---:|

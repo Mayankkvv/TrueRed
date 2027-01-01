@@ -137,7 +137,8 @@ export async function runTests({ repository, commitId, timeoutMs = limit }, { on
 
   try {
     for (const [name, ...args] of commands) {
-      const cache = name === "npm ci" ? await restoreCache(id, repository, deadline) : null;
+      const cache = name === "npm ci" && process.env.CACHE_ENABLED !== "false"
+        ? await restoreCache(id, repository, deadline) : null;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
         result.status = "timed_out";
