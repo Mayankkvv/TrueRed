@@ -112,7 +112,7 @@ Queue delay runs from saving the Run to the worker starting it. Batch time runs 
 
 ## Limits and future work
 
-- The runner accepts only my public `Mayankkvv` repositories. It expects a root npm lockfile and an `npm test` script that runs Jest. There is no dependency cache.
+- The runner accepts only my public `Mayankkvv` repositories. It expects a root npm lockfile and an `npm test` script that runs Jest. Every Run still runs `npm ci`. It can reuse a private copy of npm downloads for the same repository, lockfile and Node image. Each local archive is limited to 64 MiB.
 - Use trusted code only. Containers have network access. Docker alone is insufficient isolation for strangers' code. There is no login. Keep the API and dashboard local and use Smee only for development.
 - Each container gets one CPU, 1 GiB of memory and 128 processes. The five-minute deadline includes setup and reruns. Only the last 16 KiB of each step's output is kept. Jest reports are limited to 5 MiB.
-- Future work includes dependency caching, login and stronger isolation for workers.
+- Future work includes login and stronger isolation for workers.

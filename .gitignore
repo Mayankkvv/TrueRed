@@ -5,3 +5,4 @@ AGENTS.md
 !.env.example
 node_modules/
 client/dist/
+server/.npm-cache/

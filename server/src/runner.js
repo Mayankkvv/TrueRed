@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { promisify } from "node:util";
+import { restoreCache, saveCache } from "./cache.js";
 
 const limit = 300_000;
 const cap = 16 * 1024;
@@ -128,18 +129,26 @@ export async function runTests({ repository, commitId, timeoutMs = limit }, { on
     ["fetch", "exec", id, "sh", "-ec",
       'git init -q repo && cd repo && git fetch --depth=1 --no-tags "$1" "$2" && git checkout -q --detach FETCH_HEAD',
       "fetch", `https://github.com/${repository}.git`, commitId],
-    ["npm ci", ...work, "echo npm-start; exec npm ci"],
+    ["npm ci", ...work, "echo npm-start; exec npm ci --cache /home/node/.npm --prefer-offline"],
     testCommand(0),
   ];
 
   try {
     for (const [name, ...args] of commands) {
+      const cache = name === "npm ci" ? await restoreCache(id, repository, deadline) : null;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
         result.status = "timed_out";
         break;
       }
       const step = await docker(name, args, remaining, onOutput);
+      if (cache) {
+        const message = cache.hit ? "cache hit" : "cache miss";
+        step.output = Buffer.from(step.output + "\n" + message + "\n").subarray(-cap).toString();
+        if (cache.dir && step.exitCode === 0 && !step.timedOut) {
+          await saveCache(id, cache.dir, deadline);
+        }
+      }
       const isTest = name === "npm test" || name.startsWith("rerun ");
       if (isTest && step.npmStarted && !step.timedOut) {
         try {
