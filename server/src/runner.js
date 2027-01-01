@@ -72,14 +72,16 @@ export function recordAttempt(result, report, exitCode, round, loadErrors) {
   return [...retry];
 }
 
-function docker(name, args, timeout, onOutput) {
+function docker(name, args, timeout, onOutput, prefix = "") {
   return new Promise(resolve => {
     const start = performance.now();
     const child = spawn("docker", args, { windowsHide: true });
     let output = Buffer.alloc(0);
     let npmStarted = false;
     let timedOut = false;
-    const stream = onOutput && setInterval(() => onOutput(name, output.toString()), 500);
+    const snapshot = () => prefix + output.toString();
+    if (prefix) onOutput?.(name, prefix);
+    const stream = onOutput && setInterval(() => onOutput(name, snapshot()), 500);
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
@@ -88,7 +90,7 @@ function docker(name, args, timeout, onOutput) {
     function capture(chunk) {
       const combined = Buffer.concat([output, chunk]);
       npmStarted ||= combined.includes("npm-start");
-      output = combined.subarray(-cap);
+      output = combined.subarray(Buffer.byteLength(prefix) - cap);
     }
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
@@ -97,7 +99,7 @@ function docker(name, args, timeout, onOutput) {
       clearTimeout(timer);
       clearInterval(stream);
       const durationMs = Math.round(performance.now() - start);
-      resolve({ name, exitCode, durationMs, output: output.toString(), timedOut, npmStarted });
+      resolve({ name, exitCode, durationMs, output: snapshot(), timedOut, npmStarted });
     });
   });
 }
@@ -141,13 +143,10 @@ export async function runTests({ repository, commitId, timeoutMs = limit }, { on
         result.status = "timed_out";
         break;
       }
-      const step = await docker(name, args, remaining, onOutput);
-      if (cache) {
-        const message = cache.hit ? "cache hit" : "cache miss";
-        step.output = Buffer.from(step.output + "\n" + message + "\n").subarray(-cap).toString();
-        if (cache.dir && step.exitCode === 0 && !step.timedOut) {
-          await saveCache(id, cache.dir, deadline);
-        }
+      const prefix = cache ? (cache.hit ? "cache hit\n" : "cache miss\n") : "";
+      const step = await docker(name, args, remaining, onOutput, prefix);
+      if (cache?.dir && step.exitCode === 0 && !step.timedOut) {
+        await saveCache(id, cache.dir, deadline);
       }
       const isTest = name === "npm test" || name.startsWith("rerun ");
       if (isTest && step.npmStarted && !step.timedOut) {
